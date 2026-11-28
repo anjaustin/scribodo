@@ -49,6 +49,7 @@ typedef struct StoreThreadContext {
     Db *db;
     char importing[PATH_MAX];
     double write_time;
+    bool write_time_set;
     StoreVerification verify;
     struct StoreThreadContext *next;
 } StoreThreadContext;
@@ -131,7 +132,7 @@ bool store_start(StoreManager *manager, const char *database, char *why, size_t 
     context->db = db;
     context->generation = generation;
     context->importing[0] = '\0';
-    context->write_time = 0;
+    context->write_time_set = false;
     context->verify.checked = 0;
     context->verify.generation = generation;
     atomic_store(&manager->online, true);
@@ -448,13 +449,21 @@ void store_set_importing(StoreManager *manager, const char *project_dir)
 
 void store_set_write_time(StoreManager *manager, double t)
 {
+    store_set_export_time(manager, t > 0 ? t : -1);
+}
+
+void store_set_export_time(StoreManager *manager, double t)
+{
     StoreThreadContext *context = thread_context(manager, true);
-    if (context) context->write_time = t;
+    if (context) {
+        context->write_time = t;
+        context->write_time_set = t >= 0;
+    }
 }
 double store_write_time(StoreManager *manager)
 {
     StoreThreadContext *context = thread_context(manager, false);
-    if (context && context->write_time > 0) return context->write_time;
+    if (context && context->write_time_set) return context->write_time;
     struct timeval tv;
     gettimeofday(&tv, NULL);
     return (double)tv.tv_sec + (double)tv.tv_usec / 1e6;

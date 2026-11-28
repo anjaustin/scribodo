@@ -636,9 +636,9 @@ static void *start_thread(void *arg)
             http_result_free(&r);
             /* Before READY, so no reader sees a ready server that is not yet marked pinned. */
             atomic_store(&s->pinned, s->cfg.keep_resident && !log_reports_mlock_failure(s->cfg.log_path, s->log_start));
+            s->ready_since = now_s();
             set_state(s, LLM_READY, s->cfg.embedding ? "Qwen3-Embedding \xC2\xB7 local"
                                     : s->cfg.rerank ? "Qwen3-Reranker \xC2\xB7 BF16 \xC2\xB7 local" : "LFM3-1.7B \xC2\xB7 BF16 \xC2\xB7 local");
-            s->ready_since = now_s();
             return NULL;
         }
         http_result_free(&r);

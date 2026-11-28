@@ -10,6 +10,7 @@
 #include <unistd.h>
 
 #include "../src/ui/editor.h"
+#include "../src/core/doc_io.h"
 #include "../src/ui/review_view.h"
 #include "../src/app/reviewed_edit_controller.h"
 #include "test_util.h"
@@ -195,6 +196,36 @@ static void test_read_only_blocks_edits(void)
     editor_destroy(e);
 }
 
+static void test_saved_revision_bytes(void)
+{
+    const char *initial = "\xef\xbb\xbf" "line\r\n";
+    Editor *e = new_editor(initial);
+    CHECK(text_is(e, "line\n"));
+    CHECK(editor_replace_range_utf8(e, 0, 4, "edited"));
+    CHECK(!editor_replace_range(e, 0, 1, (uint32_t[]){0}, 1));
+    CHECK(editor_save(e, g_err, sizeof(g_err)));
+    const char *note;
+    char *revision = editor_file_text_utf8(e, &note);
+    CHECK(revision && !strcmp(revision, "\xef\xbb\xbf" "edited\r\n"));
+    FILE *f = fopen(editor_path(e), "rb");
+    char disk[32] = {0};
+    CHECK(f && revision && fread(disk, 1, sizeof(disk), f) == strlen(revision) && !strcmp(revision, disk));
+    if (f) fclose(f);
+    if (revision) {
+        doc_normalize_saved_text(revision, note);
+        CHECK(text_is(e, revision));
+    }
+    free(revision);
+    editor_destroy(e);
+
+    /* A literal U+FEFF in editor text isn't metadata added by the save. */
+    char authored[] = "\xef\xbb\xbf" "edited\r\n", legacy[] = "\xef\xbb\xbf" "kept";
+    doc_normalize_saved_text(authored, doc_encoding_note(false, true));
+    CHECK(!strcmp(authored, "\xef\xbb\xbf" "edited\n"));
+    doc_normalize_saved_text(legacy, "");
+    CHECK(!strcmp(legacy, "\xef\xbb\xbf" "kept"));
+}
+
 static void write_file(const char *path, const char *s)
 {
     FILE *f = fopen(path, "wb");
@@ -254,7 +285,8 @@ static void test_overwrite_arm_is_narrow(void)
 {
     Editor *e = new_editor("mine");
     char tag[64];
-    snprintf(tag, sizeof(tag), "Scribodo conflict");
+    const char *base = strrchr(editor_path(e), '/') + 1;
+    snprintf(tag, sizeof(tag), "%.*s (Scribodo conflict", (int)(strrchr(base, '.') - base), base);
     int copies_before = find_conflict_copy(tag, NULL, 0);
     editor_input_key(e, EDITOR_KEY_TEXT_END, false);
     type(e, " v2");
@@ -736,6 +768,7 @@ int main(void)
         { "replace_range_single_undo", test_replace_range_single_undo },
         { "dirty_tracking", test_dirty_tracking },
         { "read_only_blocks_edits", test_read_only_blocks_edits },
+        { "saved_revision_bytes", test_saved_revision_bytes },
         { "save_detects_external_change", test_save_detects_external_change },
         { "overwrite_arm_is_narrow", test_overwrite_arm_is_narrow },
         { "write_protected_opens_read_only", test_write_protected_opens_read_only },

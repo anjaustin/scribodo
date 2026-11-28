@@ -788,9 +788,11 @@ bool project_store_document_set_aside(StoreManager *manager, const char *project
     ProjectStore store;
     resolve(manager, project_dir, &store);
     if (store.ops != &db_ops) return false;
-    char id[40];
-    if (!store_document_id(manager, store.project_id, name, false, id, sizeof(id))) return true;
-    return store_rename_document(manager, store.project_id, name, aside);
+    /* Zero affected rows is a successful absence; a failed query or a
+     * collision with earlier History must stop creation of the new file. */
+    return db_run(store.db, "UPDATE documents SET name = ?, renamed_at = UNIX_TIMESTAMP(NOW(6))"
+                            " WHERE project_id = ? AND name = ?",
+                  (DbArg[3]){ DB_S(aside), DB_S(store.project_id), DB_S(name) }, 3, NULL);
 }
 
 bool project_store_document_rename(StoreManager *manager, const char *project_dir, const char *from, const char *to)

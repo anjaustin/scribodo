@@ -14,6 +14,7 @@
 #define _DARWIN_C_SOURCE
 
 #include "app/app_internal.h"
+#include "core/doc_io.h"
 #include "app/revisions_internal.h"
 
 #include <CoreGraphics/CoreGraphics.h>
@@ -483,7 +484,8 @@ void propose(App *app, size_t start, size_t len, const char *original, const cha
 static bool record_revision(App *app, const char *origin, const char *note)
 {
     if (!app->project_dir[0] || !editor_path(app->editor)) return true; /* no history to keep */
-    char *text = editor_text_utf8(app->editor);
+    bool saved = !strcmp(origin, "save");
+    char *text = saved ? editor_file_text_utf8(app->editor, &note) : editor_text_utf8(app->editor);
     bool ok = text && revisions_record(app->store, app->project_dir, editor_path(app->editor), text, origin, note, NULL);
     free(text);
     if (!ok) set_status(app, store_says(app, "Could not record a revision in .scribodo/revisions"));
@@ -547,6 +549,8 @@ static void restore_revision(App *app, const Revision *r)
         set_status(app, "That revision could not be read (missing or damaged)");
         return;
     }
+    if (!strcmp(r->origin, "import")) doc_normalize_saved_text(text, NULL);
+    if (!strcmp(r->origin, "save")) doc_normalize_saved_text(text, r->note);
     char *now = editor_text_utf8(app->editor);
     if (now && !strcmp(now, text)) {
         set_status(app, "That revision is already the current text");
@@ -959,7 +963,7 @@ void save(App *app)
 
 static char *draft_editor_text(void *ctx)
 {
-    return editor_text_utf8((const Editor *)ctx);
+    return editor_file_text_utf8((const Editor *)ctx, NULL);
 }
 
 static void draft_tick(App *app)

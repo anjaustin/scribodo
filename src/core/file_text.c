@@ -11,7 +11,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-static FileTextStatus read_impl(const char *path, char **out, int flags)
+static FileTextStatus read_impl(const char *path, char **out, int flags, time_t *mtime)
 {
     *out = NULL;
     int fd = open(path, O_RDONLY | O_NONBLOCK | flags);
@@ -49,11 +49,16 @@ static FileTextStatus read_impl(const char *path, char **out, int flags)
     }
     text[n] = '\0';
     *out = text;
+    if (mtime) *mtime = before.st_mtime;
     return FILE_TEXT_OK;
 }
 
-FileTextStatus file_text_read(const char *path, char **out) { return read_impl(path, out, 0); }
-FileTextStatus file_text_read_no_follow(const char *path, char **out) { return read_impl(path, out, O_NOFOLLOW); }
+FileTextStatus file_text_read(const char *path, char **out) { return read_impl(path, out, 0, NULL); }
+FileTextStatus file_text_read_no_follow(const char *path, char **out) { return read_impl(path, out, O_NOFOLLOW, NULL); }
+FileTextStatus file_text_read_dated_no_follow(const char *path, char **out, time_t *mtime)
+{
+    return read_impl(path, out, O_NOFOLLOW, mtime);
+}
 
 bool file_text_write_atomic(const char *path, const void *data, size_t n, mode_t mode)
 {

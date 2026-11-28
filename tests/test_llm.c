@@ -29,6 +29,7 @@
 #include "../src/app/chat_store.h"
 #include "../src/app/local_models.h"
 #include "core/experiments.h"
+#include "core/file_text.h"
 #include "llm/answer_pipeline.h"
 #include "llm/memory_tokens.h"
 #include "llm/context_planner.h"
@@ -400,6 +401,58 @@ static void test_backup_pipes(void)
     CHECK(elapsed < 5.0 && strstr(why, "failed"));
     unsetenv("SCRIBODO_BACKUP_TIMEOUT_SECONDS");
     unsetenv("SCRIBODO_BACKUPS");
+}
+
+typedef struct {
+    const char *fixture;
+    atomic_bool *go;
+    char restored[PATH_MAX];
+    bool ok;
+} RestoreCall;
+
+static void *restore_copy_thread(void *arg)
+{
+    RestoreCall *call = arg;
+    char why[256];
+    while (!atomic_load(call->go)) sched_yield();
+    call->ok = backup_restore_copy(call->fixture, call->fixture, g_dir, call->restored,
+                                   sizeof(call->restored), why, sizeof(why));
+    return NULL;
+}
+
+static void test_concurrent_restore_copies(void)
+{
+    char fixture[700], path[PATH_MAX + 32];
+    snprintf(fixture, sizeof(fixture), "%s/restore-fixture", g_dir);
+    CHECK(mkdir(fixture, 0700) == 0);
+    snprintf(path, sizeof(path), "%s/backup.sh", fixture);
+    const char verifier[] = "#!/bin/sh\nexit 0\n";
+    CHECK(file_text_write_atomic(path, verifier, sizeof(verifier) - 1, 0700));
+    snprintf(path, sizeof(path), "%s/manifest.json", fixture);
+    const char manifest[] = "{\"project_name\":\"Book\"}";
+    CHECK(file_text_write_atomic(path, manifest, sizeof(manifest) - 1, 0600));
+    snprintf(path, sizeof(path), "%s/files", fixture);
+    CHECK(mkdir(path, 0700) == 0);
+    snprintf(path, sizeof(path), "%s/files/Book", fixture);
+    CHECK(mkdir(path, 0700) == 0);
+    snprintf(path, sizeof(path), "%s/files/Book/text.md", fixture);
+    CHECK(file_text_write_atomic(path, "original", 8, 0600));
+    atomic_bool go = false;
+    RestoreCall calls[2] = {{.fixture = fixture, .go = &go}, {.fixture = fixture, .go = &go}};
+    pthread_t threads[2];
+    int started[2];
+    for (int i = 0; i < 2; i++) started[i] = pthread_create(&threads[i], NULL, restore_copy_thread, &calls[i]);
+    atomic_store(&go, true);
+    for (int i = 0; i < 2; i++) {
+        if (!started[i]) pthread_join(threads[i], NULL);
+        CHECK(!started[i] && calls[i].ok);
+        if (!calls[i].ok) continue;
+        snprintf(path, sizeof(path), "%s/text.md", calls[i].restored);
+        char *text = NULL;
+        CHECK(file_text_read(path, &text) == FILE_TEXT_OK && !strcmp(text, "original"));
+        free(text);
+    }
+    CHECK(strcmp(calls[0].restored, calls[1].restored) != 0);
 }
 
 static void test_service_supervisor(void)
@@ -3594,6 +3647,7 @@ int main(int argc, char **argv)
         { "http_decoder", test_http_decoder },
         { "sse_parsing", test_sse_parsing },
         { "backup_pipes", test_backup_pipes },
+        { "concurrent_restore_copies", test_concurrent_restore_copies },
         { "service_supervisor", test_service_supervisor },
         { "request_builder", test_request_builder },
         { "bounded_request_history", test_bounded_request_history },

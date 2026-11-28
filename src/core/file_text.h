@@ -10,6 +10,8 @@ typedef enum { FILE_TEXT_OK, FILE_TEXT_MISSING, FILE_TEXT_ERROR } FileTextStatus
 FileTextStatus file_text_read(const char *path, char **out);
 /* Same complete-file contract, but a symlink at the final component is an error. */
 FileTextStatus file_text_read_no_follow(const char *path, char **out);
+/* The date and bytes come from the same open regular file. */
+FileTextStatus file_text_read_dated_no_follow(const char *path, char **out, time_t *mtime);
 
 /* Replace the file at `path` with `data` atomically: a temp beside it (mkstemp, <path>.tmp-XXXXXX), mode `mode`,
  * every byte written (EINTR retried), fsync, close, rename over the target, fsync of the directory. The target

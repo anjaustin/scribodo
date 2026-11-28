@@ -175,10 +175,10 @@ static int run(char *const argv[], char *last, size_t lastlen, char *err, size_t
     return child_done && WIFEXITED(st) ? WEXITSTATUS(st) : -1;
 }
 
-static void remove_tree(const char *path)
+static bool remove_tree(const char *path)
 {
     char *argv[] = { "/bin/rm", "-rf", (char *)path, NULL };
-    run(argv, NULL, 0, NULL, 0);
+    return run(argv, NULL, 0, NULL, 0) == 0;
 }
 
 bool backup_project(StoreManager *manager, const char *tools_dir, const char *project_dir, char *dest, size_t destlen, char *why, size_t whylen)
@@ -190,7 +190,7 @@ bool backup_project(StoreManager *manager, const char *tools_dir, const char *pr
         snprintf(why, whylen, "Backups wait for the project store (it's paused for this project)");
         return false;
     }
-    char script[PATH_MAX + 32], dir[PATH_MAX], exp[PATH_MAX + 80], name[300] = "";
+    char script[PATH_MAX + 32], dir[PATH_MAX], staging[PATH_MAX + 32] = "", exp[PATH_MAX + 400], name[300] = "";
     snprintf(script, sizeof(script), "%s/backup.sh", tools_dir);
     backup_default_dir(dir, sizeof(dir));
     mkdir(dir, 0700);
@@ -200,10 +200,12 @@ bool backup_project(StoreManager *manager, const char *tools_dir, const char *pr
     bool ok = true;
     if (mode == STORE_DB) {
         /* The project's own data as files, beside the dump. */
-        snprintf(exp, sizeof(exp), "%s/.export-%s-%ld/%s", dir, pid, (long)time(NULL), name);
-        char parent[PATH_MAX + 80];
-        snprintf(parent, sizeof(parent), "%.*s", (int)(strrchr(exp, '/') - exp), exp);
-        mkdir(parent, 0700);
+        snprintf(staging, sizeof(staging), "%s/.export-XXXXXX", dir);
+        if (!mkdtemp(staging)) {
+            snprintf(why, whylen, "Couldn't create a private backup folder: %s", strerror(errno));
+            return false;
+        }
+        snprintf(exp, sizeof(exp), "%s/%s", staging, name);
         ok = store_export_project(manager, pid, exp, why, whylen);
     }
     char out[PATH_MAX + 64] = "", err[400] = "", target[PATH_MAX + 400];
@@ -222,11 +224,7 @@ bool backup_project(StoreManager *manager, const char *tools_dir, const char *pr
         ok = rc == 0 && out[0] == '/';
         if (!ok) snprintf(why, whylen, "The backup failed%s%s", err[0] ? ": " : "", err);
     }
-    if (exp[0]) {
-        char parent[PATH_MAX + 80];
-        snprintf(parent, sizeof(parent), "%.*s", (int)(strrchr(exp, '/') - exp), exp);
-        remove_tree(parent);
-    }
+    if (staging[0]) remove_tree(staging);
     if (ok) snprintf(dest, destlen, "%s", out);
     return ok;
 }
@@ -288,10 +286,9 @@ bool backup_restore_copy(const char *tools_dir, const char *backup_dir, const ch
     localtime_r(&t, &tmv);
     strftime(stamp, sizeof(stamp), "%Y-%m-%d %H.%M", &tmv);
     char dest[PATH_MAX + 400];
-    snprintf(dest, sizeof(dest), "%s/%s (restored %s)", parent_dir, name, stamp);
-    for (int k = 2; exists(dest) && k < 100; k++) snprintf(dest, sizeof(dest), "%s/%s (restored %s) %d", parent_dir, name, stamp, k);
-    if (exists(dest)) {
-        snprintf(why, whylen, "Couldn't find a free folder name to restore into");
+    snprintf(dest, sizeof(dest), "%s/.restore-XXXXXX", parent_dir);
+    if (!mkdtemp(dest)) {
+        snprintf(why, whylen, "Couldn't create a private restore folder: %s", strerror(errno));
         return false;
     }
     char *copy[] = { "/usr/bin/ditto", files, dest, NULL };
@@ -306,7 +303,11 @@ bool backup_restore_copy(const char *tools_dir, const char *backup_dir, const ch
     char sd[PATH_MAX + 420];
     snprintf(sd, sizeof(sd), "%s/.scribodo", dest);
     if (exists(exported)) {
-        remove_tree(sd);
+        if (!remove_tree(sd)) {
+            snprintf(why, whylen, "Couldn't replace the restored project's metadata");
+            remove_tree(dest);
+            return false;
+        }
         char *cp[] = { "/usr/bin/ditto", exported, sd, NULL };
         if (run(cp, NULL, 0, err, sizeof(err)) != 0) {
             snprintf(why, whylen, "Copying the backup's project data failed: %s", err);
@@ -318,9 +319,25 @@ bool backup_restore_copy(const char *tools_dir, const char *backup_dir, const ch
         for (size_t i = 0; i < sizeof(stale) / sizeof(stale[0]); i++) {
             char p[PATH_MAX + 500];
             snprintf(p, sizeof(p), "%s/%s", sd, stale[i]);
-            unlink(p);
+            if (unlink(p) != 0 && errno != ENOENT) {
+                snprintf(why, whylen, "Couldn't detach the restored project: %s", strerror(errno));
+                remove_tree(dest);
+                return false;
+            }
         }
     }
-    snprintf(restored, restoredlen, "%s", dest);
-    return true;
+    char final[PATH_MAX + 400];
+    for (int k = 1; k < 100; k++) {
+        if (k == 1) snprintf(final, sizeof(final), "%s/%s (restored %s)", parent_dir, name, stamp);
+        else snprintf(final, sizeof(final), "%s/%s (restored %s) %d", parent_dir, name, stamp, k);
+        if (strlen(final) >= restoredlen) { errno = ENAMETOOLONG; break; }
+        if (renamex_np(dest, final, RENAME_EXCL) == 0) {
+            snprintf(restored, restoredlen, "%s", final);
+            return true;
+        }
+        if (errno != EEXIST) break;
+    }
+    snprintf(why, whylen, "Couldn't publish the restored project: %s", strerror(errno));
+    remove_tree(dest);
+    return false;
 }

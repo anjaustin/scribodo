@@ -76,6 +76,7 @@ void editor_get_selection(const Editor *e, size_t *anchor, size_t *cursor);
 
 size_t editor_length(const Editor *e);
 char *editor_text_utf8(const Editor *e); /* caller frees */
+char *editor_file_text_utf8(const Editor *e, const char **encoding_note); /* exact save/draft bytes, caller frees */
 /* Changes whenever content changes; equal ids imply identical content. */
 uint64_t editor_content_id(const Editor *e);
 /* Cursor/selection in range and layout rows tile the buffer exactly. */

@@ -549,11 +549,9 @@ static void copy(Editor *e)
 
 static void cut(Editor *e)
 {
-    if (!has_selection(e)) return;
-    copy(e);
-    action_begin(e, UNDO_MERGE_NONE, false);
-    stb_textedit_cut(e, &e->st);
-    action_end(e);
+    char *text;
+    if (editor_cut_selection(e, &text)) input_set_clipboard(text);
+    free(text);
 }
 
 /* Normalise line endings and drop control characters other than \t and \n. */
@@ -603,6 +601,7 @@ bool editor_replace_range(Editor *e, size_t pos, size_t len, const uint32_t *cps
     size_t total = tb_len(&e->buf);
     if (e->read_only || pos > total || len > total - pos) return false;
     if (n > e->max_chars || total - len > e->max_chars - n) return false;
+    for (size_t i = 0; i < n; i++) if (!cps[i]) return false;
     if (!reserve_replacement(e, n, len)) return false;
     e->st.select_start = (int)pos;
     e->st.select_end = (int)(pos + len);
@@ -764,17 +763,25 @@ static bool overwrite_valid(const Editor *e)
 }
 
 /* "<dir>/<name> (Scribodo conflict 2026-11-04 071530).<ext>" */
-static void conflict_path(const char *path, char *out, size_t outlen)
+static void conflict_path(const char *path, int attempt, char *out, size_t outlen)
 {
     const char *slash = strrchr(path, '/');
-    const char *dot = strrchr(path, '.');
-    if (!dot || (slash && dot < slash)) dot = path + strlen(path);
+    const char *base = slash ? slash + 1 : path;
+    const char *dot = strrchr(base, '.');
+    if (!dot || dot == base) dot = path + strlen(path);
     time_t now = time(NULL);
     struct tm tmv;
     localtime_r(&now, &tmv);
     char stamp[32];
     strftime(stamp, sizeof(stamp), "%Y-%m-%d %H%M%S", &tmv);
-    snprintf(out, outlen, "%.*s (Scribodo conflict %s)%s", (int)(dot - path), path, stamp, dot);
+    char counter[16] = "";
+    if (attempt > 1) snprintf(counter, sizeof(counter), ", %d", attempt);
+    size_t name_bytes = strlen(base) + strlen(" (Scribodo conflict )") + strlen(stamp) + strlen(counter);
+    if (name_bytes > NAME_MAX)
+        snprintf(out, outlen, "%.*sManuscript (Scribodo conflict %s%s)%s", (int)(base - path), path,
+                 stamp, counter, *dot && strlen(dot) <= 16 ? dot : ".txt");
+    else
+        snprintf(out, outlen, "%.*s (Scribodo conflict %s%s)%s", (int)(dot - path), path, stamp, counter, dot);
 }
 
 bool editor_save(Editor *e, char *err, size_t errlen)
@@ -800,11 +807,15 @@ bool editor_save(Editor *e, char *err, size_t errlen)
         /* Keep both versions: theirs stays in place, ours goes to a sibling
          * conflict copy (never overwriting an existing file). */
         char copy[1200];
-        conflict_path(e->path, copy, sizeof(copy));
         DocFileId must_not_exist = { 0 };
         char cerr[256];
-        bool copied = doc_save(copy, cps, n, e->had_bom, e->crlf, &must_not_exist, NULL,
-                               cerr, sizeof(cerr)) == DOC_OK;
+        DocStatus copy_status;
+        int attempt = 1;
+        do {
+            conflict_path(e->path, attempt++, copy, sizeof(copy));
+            copy_status = doc_save(copy, cps, n, e->had_bom, e->crlf, &must_not_exist, NULL, cerr, sizeof(cerr));
+        } while (copy_status == DOC_ERR_CHANGED_ON_DISK && attempt <= 1000);
+        bool copied = copy_status == DOC_OK;
         e->overwrite_armed = true;
         e->armed_id = doc_file_id(e->path);
         e->armed_version = e->version;
@@ -1260,6 +1271,7 @@ bool editor_cut_selection(Editor *e, char **utf8_out)
     *utf8_out = NULL;
     if (e->read_only || !has_selection(e)) return false;
     *utf8_out = selection_utf8(e);
+    if (!*utf8_out) return false;
     action_begin(e, UNDO_MERGE_NONE, false);
     stb_textedit_cut(e, &e->st);
     action_end(e);
@@ -1268,23 +1280,25 @@ bool editor_cut_selection(Editor *e, char **utf8_out)
 
 size_t editor_length(const Editor *e) { return tb_len(&e->buf); }
 
-char *editor_text_utf8(const Editor *e)
+static char *editor_encode(const Editor *e, bool bom, bool crlf)
 {
     size_t n = tb_len(&e->buf);
     uint32_t *cps = malloc((n ? n : 1) * sizeof(uint32_t));
     if (!cps) return NULL;
     tb_copy(&e->buf, 0, n, cps);
-    size_t bytes = utf8_encoded_len(cps, n);
-    char *s = malloc(bytes + 1);
-    if (s) {
-        utf8_encode(cps, n, (uint8_t *)s);
-        s[bytes] = '\0';
-    }
+    size_t bytes;
+    char *s = (char *)doc_encode_text(cps, n, bom, crlf, &bytes);
     free(cps);
     return s;
 }
 
 uint64_t editor_content_id(const Editor *e) { return undo_state_id(&e->undo); }
+char *editor_text_utf8(const Editor *e) { return editor_encode(e, false, false); }
+char *editor_file_text_utf8(const Editor *e, const char **encoding_note)
+{
+    if (encoding_note) *encoding_note = doc_encoding_note(e->had_bom, e->crlf);
+    return editor_encode(e, e->had_bom, e->crlf);
+}
 
 bool editor_check_invariants(Editor *e)
 {

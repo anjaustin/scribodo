@@ -755,6 +755,11 @@ static void test_import(void)
     f = fopen(loose, "wb");
     fputs("Loose notes.\n", f);
     fclose(f);
+    struct timespec old_stamp[2] = {{.tv_sec = -1}, {.tv_sec = -1}};
+    CHECK(utimensat(AT_FDCWD, loose, old_stamp, 0) == 0);
+    char alias[600];
+    snprintf(alias, sizeof(alias), "%s/alias.md", proj);
+    CHECK(symlink(loose, alias) == 0);
     /* Entries the app cannot read as text (red-team 016): a folder named like
      * a document and a file with a NUL byte. The move into the store must
      * succeed; they simply get no saved revision. */
@@ -783,7 +788,12 @@ static void test_import(void)
     records_new_id(REC_CANON, cid, sizeof(cid));
     CHECK(records_append(g_store, proj, REC_NOTE, nid, "active", "Check the date.", &src, 1, NULL));
     CHECK(records_append(g_store, proj, REC_NOTE, nid, "active", "Check the date (1911?).", &src, 1, NULL));
-    CHECK(records_append(g_store, proj, REC_CANON, cid, "committed", "Zoë's eyes are green.", NULL, 0, NULL));
+    char fid[40];
+    records_new_id(REC_FINDING, fid, sizeof(fid));
+    FindingInfo origin = {0};
+    snprintf(origin.related, sizeof(origin.related), "%s", fid);
+    CHECK(records_append_ex(g_store, proj, REC_FINDING, fid, "saved", "A finding.", NULL, 0, NULL, NULL));
+    CHECK(records_append_ex(g_store, proj, REC_CANON, cid, "committed", "Zoë's eyes are green.", NULL, 0, &origin, NULL));
     store_set_write_time(g_store, 0);
     const time_t revs_ts_oldest = 1700000000, note_ts = 1700000000;
     char cmd0[1400];
@@ -853,6 +863,7 @@ static void test_import(void)
         CHECK(sdb && sdb_saved_revision_identity(sdb, pid_saved, "notes.txt", &saved) && saved.bytes == strlen("Loose notes.\n"));
         CHECK(sdb && !sdb_saved_revision_identity(sdb, pid_saved, "folder.md", &saved));
         CHECK(sdb && !sdb_saved_revision_identity(sdb, pid_saved, "binary.txt", &saved));
+        CHECK(sdb && !sdb_saved_revision_identity(sdb, pid_saved, "alias.md", &saved));
         /* The lazy repair of a project moved before imports recorded saved
          * files: with the pointer gone, adoption restores it to the revision
          * that already holds the file's text (no duplicate), once. */
@@ -867,13 +878,20 @@ static void test_import(void)
          * name that is not a plain document file is refused outright. */
         CHECK(sdb && sdb_saved_file_adopt(sdb, pid_saved, proj, "folder.md", false, &adopted) && !adopted);
         CHECK(sdb && sdb_saved_file_adopt(sdb, pid_saved, proj, "binary.txt", false, &adopted) && !adopted);
+        CHECK(sdb && sdb_saved_file_adopt(sdb, pid_saved, proj, "alias.md", false, &adopted) && !adopted);
+        CHECK(project_store_document_set_aside(g_store, proj, "not-created.md", "aside.md"));
+        CHECK(!project_store_document_set_aside(g_store, proj, "notes.txt", "Chapter One.md"));
         CHECK(sdb && sdb_saved_file_adopt(sdb, pid_saved, proj, "absent.md", false, &adopted) && !adopted);
         CHECK(sdb && !sdb_saved_file_adopt(sdb, pid_saved, proj, "../notes.txt", false, &adopted));
         CHECK(sdb && !sdb_saved_file_adopt(sdb, pid_saved, proj, "notes.pdf", false, &adopted));
         CHECK(sdb && !sdb_saved_file_adopt(sdb, pid_saved, proj, "notes.txt", true, &adopted)); /* import mode needs its transaction */
         Revision *loose_revs = NULL;
         size_t nl = revisions_list(g_store, proj, loose, &loose_revs);
-        CHECK(nl == 1 && !strcmp(loose_revs[0].origin, "import"));
+        CHECK(nl == 1 && !strcmp(loose_revs[0].origin, "import") && loose_revs[0].ts == 0);
+        /* An older importer could leave the signed filesystem time in a
+         * committed row. The same History and export must still be readable. */
+        CHECK(db_run(sdb, "UPDATE revisions SET created_at=-1 WHERE id=?",
+                     (DbArg[1]){ DB_S(nl ? loose_revs[0].file : "") }, 1, NULL));
         char *loose_text = nl ? revisions_load(g_store, proj, loose, &loose_revs[0]) : NULL;
         CHECK(loose_text && !strcmp(loose_text, "Loose notes.\n"));
         free(loose_text);
@@ -980,6 +998,22 @@ static void test_import(void)
         CHECK(ost && cJSON_GetArraySize(cJSON_GetObjectItem(cJSON_GetObjectItem(ost, "docs"), "Chapter One.md")) == 1);
         cJSON_Delete(ost);
         CHECK(project_store_observer_rules_get(g_store, ex, rules) && !strcmp(rules, "feedfacecafebeef"));
+        CHECK(store_import(g_store, ex, why, sizeof(why)));
+        Record *canon = NULL, *findings = NULL;
+        size_t nc = records_list(g_store, ex, REC_CANON, &canon);
+        size_t nf = records_list(g_store, ex, REC_FINDING, &findings);
+        CHECK(nc == 1 && nf == 1 && strcmp(findings[0].id, fid) &&
+              !strcmp(record_current(&canon[0])->finding.related, findings[0].id));
+        records_free(canon, nc);
+        records_free(findings, nf);
+        ChatSummary *copied = NULL;
+        size_t copied_count = chat_store_list(g_store, ex, &copied);
+        ost = project_store_observer_state_load(g_store, ex);
+        CHECK(copied_count == 1 && strcmp(copied[0].id, "20261104-160000-abcd") &&
+              cJSON_GetNumberValue(cJSON_GetObjectItem(cJSON_GetObjectItem(
+                  cJSON_GetObjectItem(ost, "chats"), copied[0].id), "off")) == 17);
+        cJSON_Delete(ost);
+        free(copied);
         snprintf(cmd0, sizeof(cmd0), "rm -rf '%s'", ex);
         system(cmd0);
     }

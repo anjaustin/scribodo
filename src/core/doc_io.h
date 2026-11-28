@@ -50,6 +50,12 @@ typedef enum {
 
 DocStatus doc_load(const char *path, DocLoad *out, char *err, size_t errlen);
 void doc_load_free(DocLoad *d);
+/* Exact on-disk serialization, also NUL-terminated for manuscript revisions. */
+uint8_t *doc_encode_text(const uint32_t *cps, size_t n, bool bom, bool crlf, size_t *out_len);
+/* Save notes describe only the formatting added by the encoder. Empty and
+ * legacy notes mean editor text. A NULL note denotes a raw file import. */
+const char *doc_encoding_note(bool bom, bool crlf);
+void doc_normalize_saved_text(char *text, const char *note);
 
 /* Identity of the file currently at `path` (follows symlinks). */
 DocFileId doc_file_id(const char *path);
@@ -71,8 +77,8 @@ DocStatus doc_save(const char *path, const uint32_t *cps, size_t n, bool bom, bo
  * document to "<name> (Scribodo recovered <stamp>).<ext>" (the stamp is the
  * temp's modification time, a counter follows when the name is taken), never
  * overwriting a file, so it lists as a document the author can open. Only a
- * regular file named exactly <basename>.scribodo- plus six mkstemp
- * characters qualifies. Returns the number recovered; `first` (if non-NULL)
+ * regular temp with the matching basename (or its complete SHA-256 when the
+ * legacy suffix won't fit) qualifies. Returns the number recovered; `first` (if non-NULL)
  * receives the first recovered file's name and `*differs` whether its bytes
  * differ from the document's. */
 int doc_recover_strays(const char *path, char *first, size_t firstlen, bool *differs);

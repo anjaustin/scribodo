@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/xattr.h>
 #include <unistd.h>
 
 #include "../src/core/doc_io.h"
@@ -103,6 +104,12 @@ static void test_load_flags(void)
     CHECK(d.invalid_utf8 == 2);
     doc_load_free(&d);
 
+    p = tmp_path("nul.md");
+    write_bytes(p, "prefix\0suffix", 13);
+    CHECK(doc_load(p, &d, g_err, sizeof(g_err)) == DOC_ERR_IO && strstr(g_err, "NUL"));
+    uint8_t whole[13];
+    CHECK(read_bytes(p, whole, sizeof(whole)) == 13 && !memcmp(whole, "prefix\0suffix", 13));
+
     CHECK(doc_load(tmp_path("missing.md"), &d, g_err, sizeof(g_err)) == DOC_OK);
     CHECK(d.created && d.len == 0 && !d.id.exists);
     doc_load_free(&d);
@@ -152,10 +159,31 @@ static void test_save_preserves_mode(void)
     const char *p = tmp_path("mode.md");
     write_bytes(p, "x", 1);
     chmod(p, 0640);
+    CHECK(setxattr(p, "org.scribodo.test", "tag", 3, 0, 0) == 0);
     uint32_t cps[] = { 'y' };
     CHECK(doc_save(p, cps, 1, false, false, NULL, NULL, g_err, sizeof(g_err)) == DOC_OK);
     struct stat st;
     CHECK(stat(p, &st) == 0 && (st.st_mode & 07777) == 0640);
+    char tag[3];
+    CHECK(getxattr(p, "org.scribodo.test", tag, sizeof(tag), 0, 0) == 3 && !memcmp(tag, "tag", 3));
+}
+
+static void test_long_draft_recovery(void)
+{
+    char name[256];
+    memset(name, 'x', 252);
+    memcpy(name + 252, ".md", 4);
+    const char *p = tmp_path(name);
+    const uint32_t cps[] = { 'A', '\n' };
+    CHECK(doc_save(p, cps, 2, true, true, NULL, NULL, g_err, sizeof(g_err)) == DOC_OK);
+    char tmp[1024], recovered[256];
+    CHECK(doc_write_draft(p, "edited", 6, NULL, tmp, sizeof(tmp)));
+    name[251] = 'y'; /* a neighbouring manuscript must never adopt this draft */
+    CHECK(doc_recover_strays(tmp_path(name), NULL, 0, NULL) == 0);
+    bool differs = false;
+    CHECK(doc_recover_strays(p, recovered, sizeof(recovered), &differs) == 1 && differs);
+    uint8_t bytes[6];
+    CHECK(read_bytes(tmp_path(recovered), bytes, sizeof(bytes)) == 6 && !memcmp(bytes, "edited", 6));
 }
 
 static void test_refuses_external_change(void)
@@ -408,6 +436,7 @@ int main(void)
         { "refuses_external_change", test_refuses_external_change },
         { "failed_save_leaves_original", test_failed_save_leaves_original },
         { "recover_strays", test_recover_strays }, { "write_draft", test_write_draft },
+        { "long_draft_recovery", test_long_draft_recovery },
         { "file_text_write_atomic", test_file_text_write_atomic }, { "fifo_does_not_block", test_fifo_does_not_block },
         { "write_protected", test_write_protected },
         { "large_roundtrip", test_large_roundtrip },

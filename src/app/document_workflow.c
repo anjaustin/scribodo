@@ -242,7 +242,7 @@ bool finish_prompt(App *app, const char *typed)
                              "The rename could not be verified or completed; existing files and snapshots were kept.");
             return false;
         }
-    } else if (renamex_np(old_full, full, self ? 0 : RENAME_EXCL) != 0) {
+    } else if (renamex_np(old_full, full, RENAME_EXCL) != 0) {
         project_store_guard_end(&guard);
         prompt_set_error(app->prompt, strerror(errno));
         return false;
@@ -252,11 +252,14 @@ bool finish_prompt(App *app, const char *typed)
          * attachments and observer state all follow. */
         char problems[160] = "";
         if (!project_store_document_rename(app->store, app->project_dir, app->rename_from, name)) {
-            /* Never leave the file renamed without its record: that would cut
-             * the document off from its History and sources. */
-            renamex_np(full, old_full, self ? 0 : RENAME_EXCL);
+            /* Case-only moves work with RENAME_EXCL on macOS. Never replace
+             * a different entry based on an inode check made before the move. */
+            bool restored = renamex_np(full, old_full, RENAME_EXCL) == 0;
+            if (!restored && is_open) editor_set_path(app->editor, full);
+            app->lists_dirty = true;
             project_store_guard_end(&guard);
-            prompt_set_error(app->prompt, "The project store couldn't record the rename; nothing was changed");
+            prompt_set_error(app->prompt, restored ? "The store rename failed; the file was moved back." :
+                             "The file moved, but the store rename and the move back failed. Check the file and its History before editing.");
             return false;
         }
         (void)chat_controller_rename_attachment(&app->chat_controller, app->rename_from, name);

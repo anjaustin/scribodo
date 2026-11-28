@@ -112,6 +112,8 @@ void store_set_importing(StoreManager *manager, const char *project_dir);
  * with `t` (epoch seconds) instead of now; 0 restores now. Keeps History,
  * notes and chats dated as they were when a project is exported. */
 void store_set_write_time(StoreManager *manager, double t);
+/* An exported revision's time can itself be zero (unknown). */
+void store_set_export_time(StoreManager *manager, double t);
 double store_write_time(StoreManager *manager); /* the override, or the current time */
 
 /* A new stable id: "<prefix>-YYYYMMDD-HHMMSS-<16 hex>". */

@@ -4,6 +4,10 @@ Canonical work ledger: [COMPOSITION-001](../docs/COMPOSITION-001-plan.md).
 
 ## Current handoff
 
+- **November 27 audit remediation:** manuscript recovery, store import/export and supervisor READY
+  publication are the production checkpoint. Verification on the combined working tree is recorded
+  below; the C03 candidate, verifier-buffer change and acceptance tooling are separate work.
+
 - **Active P0:** lightweight composition, authorized 2026-11-25.
 - **Completed slice:** C01 and REDTEAM-025 — file chat failure guards / retry acknowledgement (AUDIT-005 F1/F3),
   with passing unit/analyzer/sanitizer/race, file UI, isolated DB/crash/DB UI gates.
@@ -930,3 +934,132 @@ not implementation source. Do not strip those bytes and invalidate recorded resp
 Following the existing C02 raw-evidence attribute pattern, C03 adds scoped byte-preservation and raw
 trailing/final-blank whitespace attributes. Python/shell/tests/Markdown checks remain unchanged.
 The staged check must pass with these scoped data attributes before commit.
+
+## 2026-11-27 — audit remediation on the dirty C03 checkpoint
+
+The audited tree was `78295b3` plus the pending C03 work. No dependency, schema,
+prompt, canon policy, consent gate or frozen manifest changed. This entry is
+working-tree evidence, not a promotion or independent review.
+
+- NUL-bearing files are refused before replacing the open editor buffer; the
+  codepoint replacement API refuses embedded NUL too. Normal saves, History save
+  receipts and drafts use the same serializer. A formatting note distinguishes
+  bytes added by the serializer from literal author text on History restore.
+  Older normalized receipts need an explicit Save to refresh their identity.
+- Long-name save and draft temps use the full basename's SHA-256. Recovery also
+  recognizes the legacy names and publishes without overwriting a sibling.
+  Replacement preserves macOS xattrs and ACLs. A refused Cut allocation
+  leaves the selection and content intact.
+- Saved-file adoption uses a non-following descriptor and its own modification
+  time. Pre-epoch import dates use the store's unknown date (zero), including
+  when reading/exporting old rows. Related findings and chat observer checkpoints
+  are mapped to the restored project's own IDs. Missing historical provenance
+  is not invented, and previously imported revisions aren't deleted.
+- Backup uses exclusively owned export staging; restore publishes its completed
+  tree with an exclusive rename. DB set-aside performs one checked update.
+  A failed DB rename checks the filesystem rollback and reports a partial move.
+- READY publishes only after its timestamp is initialized. The exact current
+  server SHA-256 is `8ccb43d170e5e8babeac08313fd66c758eb9cadf65a78bb824397eb7f35aa5f3`.
+  Moving the assignment back reconstructs the prior
+  `a76bed1f96efb0d63c4281e57d7b2cc90a5173ef80e36b495413074b3a5a1ccf` byte for byte;
+  the preceding private-buffer proof remains required. No broader source drift
+  is admitted. The mock UI test now supplies model fixtures; the pure storage
+  tests use the system temporary directory.
+
+**Reproduction and verification.** `$D` below is the disposable
+`${TMPDIR%/}/opencode/sr.qhzeXL` (resolve before sourcing `private.env`).
+Original reproductions used `scribodo-deep-audit.E0XX3a`: 5 draft bytes
+versus 10 saved; both writes failed at basename length 240; CRLF/BOM save
+identities rejected; custom xattr lost. All fixtures are synthetic or
+previously admitted public-domain fixtures. Archive verification reads the
+development Mac's evidence folder, not an author manuscript.
+
+- With `B=build`: `make -j6 all "$B/test_editor_faults" "$B/test_editor" "$B/test_llm" "$B/test_db"`,
+  then `HOME="$D/home" "$B/test_editor_faults"`, `"$B/test_editor"` and
+  `"$B/test_llm"`: exit **0**; 141, 276 and 9,215 checks respectively.
+  The latter includes two simultaneous real `ditto` restores to the same parent.
+  `"$B/test_doc_io"`: **101 checks, 0 failures**, including a 255-byte basename,
+  recovery isolation from a near-identical name, xattrs and NUL refusal.
+- Fresh adapter: `PYTHONPATH=journal/composition001/c03/acceptance/workload python3 -B -c 'from prepare import build_exporter; from pathlib import Path; import sys; build_exporter(Path(sys.argv[1]))' "$D/current-exporter"`;
+  `python3 -B journal/composition001/c03/acceptance/workload/heldout-alice-standard/run_standard.py --validate-only --exporter "$D/current-exporter/production_capture"`:
+  both **0**. Re-serialized the historical builder set and all 14 Standard cases;
+  no inference. Both original frozen manifest hashes verified.
+- `make analyze`: **0**, zero findings across 113 sources. `git diff --check`: **0**.
+- Iterations: private HOME alone caused `make test` exit **2** (no evidence
+  archive); selecting the real evidence directory revealed six false path citations
+  (**2**). Corrected the prose and one relative path. Next exit **2** found a
+  storage fixture expecting the previous supervisor hash. Next exit **2** found
+  a conflict-copy test selecting a different document's copy in listing order;
+  scoped it to the document. The subsequent full test and sanitizer runs exited **0**.
+- Isolated services: `tools/services.sh up` with private HOME, secrets, logs and
+  two fresh loopback ports (`$D/private.env`), exit **0**. `make -j4 dbtest`: **0**.
+  `make crashtest`: **0**, 151 rows / 1,711 checks (561 s). This simulates process
+  death, not loss of power. `HOME="$D/home" make tsan`: **0**.
+- Final editor check: both a literal leading U+FEFF and a legacy unannotated
+  snapshot survive restore; only added serialization metadata is removed.
+  A synthetic macOS ACL (`everyone allow readattr`) survived an actual save.
+  An isolated `doc_save` → `doc_write_draft` → `doc_recover_strays` matrix
+  preserved the complete bytes at basename lengths 200, 230, 238, 239, 240,
+  241, 250 and 255 (`$D/name-matrix.log`, exit **0**).
+- Clean-source portability check: copied only `git ls-files --cached --others
+  --exclude-standard` source/fixture paths into `$D/source-export`; no local
+  binaries, models, Git-ignored build scripts or author HOME. All nine C03
+  Python invocations added to the default gate exited **0**. Optional exporter
+  cases were separately exercised with `$D/final-exporter/production_capture`:
+  `workload/replay.py --validate-only` and `heldout-alice-standard/run_standard.py
+  --validate-only`, both with `--exporter`, exit **0**. No model inference.
+
+### Final verification and next action
+
+`SCRIBODO_EVIDENCE_DIR` selected the existing development evidence archive
+before setting the private `HOME`. `make -j4 test` and then `make -j4 sanitize`
+both exited **0**, with 110,202 C checks reported in each log, plus Python and
+shell suites. All three observer yardsticks were byte-identical; the evidence
+check passed without a skip. Logs: `$D/test-frozen.log`, `$D/sanitize-frozen.log`.
+An earlier journal draft had named built executables as if they were archived
+evidence; that gate exited **2**. The commands above identify them as executables.
+`make analyze` and `make tsan` both exited **0** (113 sources / no analyzer
+findings; 52,952 TSan-build checks). `git diff --check` exited **0**.
+
+With `source "$D/private.env"`, isolated DB and UI targets ran one at a time:
+`make -j4 dbtest`, `make -j1 uitest`, `make -j1 uitest-db`, `make -j1 backuptest`
+all exited **0**. The logs report 19,848 DB checks, 524 file-UI assertions,
+317 DB-UI assertions and a successful disaster-recovery rehearsal. The file UI
+used `SCRIBODO_STORE=off`. `$D/ui_gates.py` saved and reinstated each gate's
+prior output; this run's screenshots/logs remain under `$D`. The import test
+also exercises old negative timestamps, an occupied set-aside name and a
+live-original copy whose finding and conversation IDs must change.
+
+Two additional native UI checks used freshly created throwaway databases:
+
+- `python3 -B "$D/rename_gate.py"`, **0**. A rejecting SQL trigger exercised
+  ordinary rollback. A vnode notification then let another writer claim the
+  old filename; both the manuscript at its new path and the other writer's file
+  at the old path retained their expected contents. The first harness attempt
+  exited **1** because the installed Python's kqueue has no context-manager
+  protocol; using `contextlib.closing` corrected the fixture.
+- `python3 tests/seed_memory_document.py "$D/memorydocbook"`, convert **only
+  that synthetic fixture** to BOM+CRLF; run `tests/ui/store/13_memory_documents.scribo`
+  with `SCRIBODO_SCRIPT_DIR="$D"`, `SCRIBODO_STORE=db`, the throwaway DB,
+  `SCRIBODO_MEMORY_EXPERIMENT=1` and the fake LLM. **20 passed, 0 failed**:
+  saved citation, detachment, dirty exclusion and re-save. A separate SQL
+  readback matched the final file's **41 bytes** and SHA-256
+  `b4b0d52b6df7145133102712625c5ebf2cc2cab64a70e9df3cd0501e53c8d024`.
+
+Final reruns:
+
+- `make -j6 BUILD="$b" test`, with `$b` the repository-relative path to the
+  initially empty `$D/fresh-bin`, private HOME and explicit evidence directory:
+  **0** (`$D/test-fresh.log`).
+- `tests/ui/case_sensitive.scribo` on a newly created case-sensitive APFS
+  image: **3 passed, 0 failed**. The two differently cased manuscripts kept
+  their distinct contents. The image was detached (`$D/case-ui.log`).
+- `source "$D/private.env"` then `make crashtest`: **0**, **151 matrix rows,
+  1,711 checks**, 582 seconds (`$D/crash-final.log`). `tools/services.sh down`
+  exited **0**; `lsof` found no listeners on either private port afterwards.
+
+November 28: the author authorized commit and push. Verify the production-only
+commit in a clean checkout before pushing, then resume the separate C03 review.
+Runtime promotion, independent quality/licence review,
+real-model quality, manual IME/VoiceOver and hardware power-loss acceptance
+are not established by these gates. No real-author migration or restore was run.

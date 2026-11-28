@@ -247,10 +247,10 @@ bool sdb_saved_file_adopt(Db *db, const char *pid, const char *project_dir, cons
     char path[PATH_MAX + 300];
     snprintf(path, sizeof(path), "%s/%s", project_dir, name);
     char *text = NULL;
-    FileTextStatus st = file_text_read(path, &text);
+    time_t mtime;
+    FileTextStatus st = file_text_read_dated_no_follow(path, &text, &mtime);
     if (st != FILE_TEXT_OK || !text) { free(text); return true; } /* missing, special, unreadable: not adopted */
-    struct stat sb;
-    double saved_at = stat(path, &sb) == 0 ? (double)sb.st_mtime : 0;
+    double saved_at = mtime > 0 ? (double)mtime : 0;
     bool own = !import;
     bool ok = !own || db_begin(db);
     char did[40];
@@ -423,12 +423,9 @@ static bool import_chats(Db *db, const char *project_dir, const char *pid, IdMap
 static const char *kind_name(RecordKind k) { return k == REC_NOTE ? "note" : k == REC_CANON ? "canon" : "finding"; }
 static const char *nz(const char *s) { return s && s[0] ? s : NULL; }
 
-static bool import_records(Db *db, const char *project_dir, const char *pid, RecordKind kind, const RevMap *map, size_t nmap,
-                           IdMaps *rec_map, const IdMaps *chats_map)
+static bool import_record_ids(Db *db, const char *pid, RecordKind kind, const Record *recs, size_t n, IdMaps *rec_map)
 {
-    Record *recs = NULL;
-    size_t n = 0;
-    bool ok = records_list_files_checked(project_dir, kind, &recs, &n);
+    bool ok = true;
     for (size_t i = 0; ok && i < n; i++) {
         const Record *r = &recs[i];
         char rid[40];
@@ -447,6 +444,17 @@ static bool import_records(Db *db, const char *project_dir, const char *pid, Rec
             ok = db_run(db, "INSERT IGNORE INTO records (id, project_id, kind, created_at) VALUES (?,?,?,?)", rec2, 4, NULL);
         }
         if (ok && strcmp(rid, r->id)) ok = map_add(rec_map, r->id, rid);
+    }
+    return ok;
+}
+
+static bool import_versions(Db *db, const char *project_dir, const char *pid, const Record *recs, size_t n,
+                            const RevMap *map, size_t nmap, const IdMaps *rec_map, const IdMaps *chats_map)
+{
+    bool ok = true;
+    for (size_t i = 0; ok && i < n; i++) {
+        const Record *r = &recs[i];
+        const char *rid = mapped(rec_map, r->id);
         for (size_t v = 0; ok && v < r->nversions; v++) {
             const RecordVersion *ver = &r->versions[v];
             const FindingInfo *f = &ver->finding;
@@ -490,11 +498,10 @@ static bool import_records(Db *db, const char *project_dir, const char *pid, Rec
             }
         }
     }
-    records_free(recs, n);
     return ok;
 }
 
-static bool import_observer(Db *db, const char *project_dir, const char *pid)
+static bool import_observer(Db *db, const char *project_dir, const char *pid, const IdMaps *chats)
 {
     cJSON *st = NULL;
     if (!observer_state_import_files(project_dir, &st)) return false;
@@ -520,7 +527,7 @@ static bool import_observer(Db *db, const char *project_dir, const char *pid)
             n = cJSON_IsNumber(a) ? a->valuedouble : 0;
             off = cJSON_IsNumber(b) ? b->valuedouble : 0;
         }
-        DbArg a[4] = { DB_I((int64_t)n), DB_I((int64_t)off), DB_S(c->string), DB_S(pid) };
+        DbArg a[4] = { DB_I((int64_t)n), DB_I((int64_t)off), DB_S(mapped(chats, c->string)), DB_S(pid) };
         ok = db_run(db,
                     "INSERT IGNORE INTO observer_chats (conversation_id, msg, off)"
                     " SELECT id, ?, ? FROM conversations WHERE id = ? AND project_id = ?",
@@ -670,11 +677,19 @@ static bool import_once(Db *db, const char *project_dir, const char *data_dir, c
                     (DbArg[4]){ DB_S(pid), DB_S(TITLE_BACKFILL), DB_D((double)time(NULL)),
                                 DB_S("written by the import, which archived every title line") },
                     4, NULL);
-    /* notes and canon before findings: findings name them as related */
-    ok = ok && import_records(db, data_dir, pid, REC_NOTE, map, nmap, &recs, &chats);
-    ok = ok && import_records(db, data_dir, pid, REC_CANON, map, nmap, &recs, &chats);
-    ok = ok && import_records(db, data_dir, pid, REC_FINDING, map, nmap, &recs, &chats);
-    ok = ok && import_observer(db, data_dir, pid);
+    /* A finding can name canon, and a note or canon entry can name the
+     * finding it came from. Resolve all destination IDs before either edge. */
+    const RecordKind kinds[] = { REC_NOTE, REC_CANON, REC_FINDING };
+    Record *records[3] = {0};
+    size_t counts[3] = {0};
+    for (size_t k = 0; ok && k < 3; k++)
+        ok = records_list_files_checked(data_dir, kinds[k], &records[k], &counts[k]) &&
+             import_record_ids(db, pid, kinds[k], records[k], counts[k], &recs);
+    for (size_t k = 0; k < 3; k++) {
+        if (ok) ok = import_versions(db, data_dir, pid, records[k], counts[k], map, nmap, &recs, &chats);
+        records_free(records[k], counts[k]);
+    }
+    ok = ok && import_observer(db, data_dir, pid, &chats);
     /* The graph, from the imported findings: derived data, so a failure
      * here never fails the import (red-team 009); it's retried later. */
     if (ok)
@@ -1028,9 +1043,9 @@ static bool export_files_unlocked(StoreManager *manager, Db *db, const char *pid
             ok = db_cell_text(&r, k, 0, &revision_id) && strlen(revision_id) < sizeof(revs[0].id) &&
                  db_cell_text(&r, k, 1, &content) && db_cell_text(&r, k, 2, &origin) &&
                  db_cell_text(&r, k, 3, &note) && db_cell_double(&r, k, 4, &created_at) &&
-                 created_at >= 0 && created_at < 0x1p63;
+                 (created_at >= 0 || !strcmp(origin, "import")) && created_at < 0x1p63;
             if (!ok) break;
-            store_set_write_time(manager, created_at);
+            store_set_export_time(manager, created_at < 0 ? 0 : created_at);
             bool rec = false;
             ok = revisions_record_files(manager, project_dir, path, content, origin, note, &rec);
             Revision *list = NULL;
@@ -1111,7 +1126,7 @@ static bool export_files_unlocked(StoreManager *manager, Db *db, const char *pid
                 store_set_write_time(manager, (double)ver->ts);
                 ok = records_append_files(manager, project_dir, kinds[k], recs[i].id, ver->status, ver->content,
                                           ver->sources, ver->nsources,
-                                          kinds[k] == REC_FINDING ? &ver->finding : NULL, false, NULL);
+                                          kinds[k] == REC_FINDING || ver->finding.related[0] ? &ver->finding : NULL, false, NULL);
             }
         records_free(recs, n);
     }

@@ -104,6 +104,23 @@ static void typing_growth_fault(void)
     editor_destroy(e);
 }
 
+static void cut_allocation_fault(void)
+{
+    Editor *e = fixture();
+    CHECK(e);
+    if (!e) return;
+    char *copy;
+    fault_alloc_after(0);
+    bool cut = editor_cut_selection(e, &copy);
+    fault_alloc_after(-1);
+    CHECK(!cut && !copy);
+    free(copy);
+    char *text = editor_text_utf8(e);
+    CHECK(text && !strcmp(text, "original passage"));
+    free(text);
+    editor_destroy(e);
+}
+
 int main(void)
 {
     font.size = 16;
@@ -115,7 +132,8 @@ int main(void)
     for (size_t i = 0; i < SFONT_LUT_SIZE; i++) font.advance[i] = 8;
     for (size_t i = 0; i < 4096; i++) replacement[i] = replacement_utf8[i] = 'x';
     const TestCase tests[] = { { "replacement_allocations", replacement_faults },
-                              { "typing_growth_allocation", typing_growth_fault } };
+                              { "typing_growth_allocation", typing_growth_fault },
+                              { "cut_allocation", cut_allocation_fault } };
     int rc = run_tests(tests, sizeof(tests) / sizeof(tests[0]));
     free(font.advance);
     return rc;

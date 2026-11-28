@@ -4,6 +4,9 @@
 **Baseline:** `69b98abf1ecf86c560b435a209327175c182eab1`.
 **Status:** in progress. C01 and its REDTEAM-025 follow-up are verified.
 **Current checkpoint:** C02 committed/pushed as `4d380a4`; C03 runtime security/dependency triage is active.
+
+The November 27 audit remediation and its verification are recorded in the
+[current handoff](../journal/composition001-progress.md#current-handoff). The runtime pin remains unchanged.
 **C02 boundary map and design gates:** [revision identity](COMPOSITION-001-revision-identity.md).
 **Session handoff and evidence:** [composition001-progress](../journal/composition001-progress.md).
 **Research:** [Lightweight components for Scribodo](../reports/Lightweight%20components%20for%20Scribodo.md).

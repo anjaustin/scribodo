@@ -6,6 +6,8 @@
 #include "core/crash_point.h"
 
 #include <dirent.h>
+#include <CommonCrypto/CommonDigest.h>
+#include <copyfile.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -147,6 +149,14 @@ DocStatus doc_load(const char *path, DocLoad *out, char *err, size_t errlen)
     out->id = id_from_stat(&st);
     close(fd);
 
+    /* Every editor consumer (History, drafts and source quotes) accepts UTF-8
+     * strings. Never open a prefix as if it were the whole manuscript. */
+    if (memchr(data, 0, len)) {
+        snprintf(err, errlen, "%s contains a NUL byte and cannot be opened as text", path);
+        free(data);
+        return DOC_ERR_IO;
+    }
+
     size_t off = 0;
     if (len >= 3 && data[0] == 0xEF && data[1] == 0xBB && data[2] == 0xBF) {
         out->bom = true;
@@ -199,13 +209,13 @@ static bool write_all(int fd, const uint8_t *p, size_t n)
     return true;
 }
 
-static uint8_t *encode(const uint32_t *cps, size_t n, bool bom, bool crlf, size_t *out_len)
+uint8_t *doc_encode_text(const uint32_t *cps, size_t n, bool bom, bool crlf, size_t *out_len)
 {
     size_t newlines = 0;
     if (crlf)
         for (size_t i = 0; i < n; i++) newlines += cps[i] == '\n';
-    size_t cap = utf8_encoded_len(cps, n) + newlines + 3;
-    uint8_t *out = malloc(cap ? cap : 1);
+    size_t cap = utf8_encoded_len(cps, n) + newlines + 4;
+    uint8_t *out = malloc(cap);
     if (!out) return NULL;
 
     size_t o = 0;
@@ -227,8 +237,34 @@ static uint8_t *encode(const uint32_t *cps, size_t n, bool bom, bool crlf, size_
             }
         }
     }
+    out[o] = '\0';
     *out_len = o;
     return out;
+}
+
+const char *doc_encoding_note(bool bom, bool crlf)
+{
+    if (bom) return crlf ? "UTF-8 BOM, CRLF" : "UTF-8 BOM";
+    return crlf ? "CRLF" : "";
+}
+
+void doc_normalize_saved_text(char *text, const char *note)
+{
+    bool both = note && !strcmp(note, doc_encoding_note(true, true));
+    bool bom = !note || both || !strcmp(note, doc_encoding_note(true, false));
+    bool crlf = !note || both || !strcmp(note, doc_encoding_note(false, true));
+    if (!bom && !crlf) return;
+    const char *src = text;
+    if (bom && !strncmp(src, "\xef\xbb\xbf", 3)) src += 3;
+    char *dst = text;
+    while (*src) {
+        if (crlf && *src == '\r' && (!note || src[1] == '\n')) {
+            src++;
+            if (*src == '\n') src++;
+            *dst++ = '\n';
+        } else *dst++ = *src++;
+    }
+    *dst = '\0';
 }
 
 /* Resolve the real file to write: follow symlinks if the target exists, so
@@ -260,6 +296,22 @@ static void fsync_parent_dir(const char *file)
     free(dir);
 }
 
+/* Bind the temp to the complete basename, even when there is no room
+ * to append the legacy suffix. Use a disjoint suffix for the hashed form. */
+static int temp_template(const char *target, char *out, size_t size)
+{
+    const char *slash = strrchr(target, '/');
+    const char *base = slash ? slash + 1 : target;
+    if (strlen(base) + sizeof(".scribodo-XXXXXX") - 1 <= NAME_MAX) {
+        return snprintf(out, size, "%s.scribodo-XXXXXX", target);
+    }
+    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(base, (CC_LONG)strlen(base), digest);
+    char hex[2 * CC_SHA256_DIGEST_LENGTH + 1];
+    for (size_t i = 0; i < sizeof(digest); i++) snprintf(hex + 2 * i, 3, "%02x", digest[i]);
+    return snprintf(out, size, "%.*s.scribodo-%s-XXXXXX", (int)(base - target), target, hex);
+}
+
 DocStatus doc_save(const char *path, const uint32_t *cps, size_t n, bool bom, bool crlf,
                    const DocFileId *expected, DocFileId *new_id, char *err, size_t errlen)
 {
@@ -289,7 +341,7 @@ DocStatus doc_save(const char *path, const uint32_t *cps, size_t n, bool bom, bo
     }
 
     size_t bytes = 0;
-    uint8_t *data = encode(cps, n, bom, crlf, &bytes);
+    uint8_t *data = doc_encode_text(cps, n, bom, crlf, &bytes);
     if (!data) {
         free(target);
         return DOC_ERR_NOMEM;
@@ -304,14 +356,20 @@ DocStatus doc_save(const char *path, const uint32_t *cps, size_t n, bool bom, bo
     }
     /* mkstemp creates the file with O_EXCL and mode 0600, so a pre-placed
      * symlink at the temp name cannot redirect our write. */
-    snprintf(tmp, tlen, "%s.scribodo-XXXXXX", target);
+    temp_template(target, tmp, tlen);
     int fd = mkstemp(tmp);
     bool ok = fd >= 0;
     bool changed = false, became_read_only = false;
     int saved_errno = ok ? 0 : errno;
 
-    if (ok && existed) ok = fchmod(fd, st.st_mode & 07777) == 0;
     if (ok) ok = write_all(fd, data, bytes);
+    if (ok && existed) {
+        int src = open(target, O_RDONLY | O_NONBLOCK | O_NOFOLLOW);
+        ok = src >= 0 && fcopyfile(src, fd, NULL, COPYFILE_XATTR | COPYFILE_ACL) == 0 &&
+             fchmod(fd, st.st_mode & 07777) == 0;
+        if (!ok) saved_errno = errno;
+        if (src >= 0) close(src);
+    }
     if (ok) ok = fsync(fd) == 0;
     if (!ok && !saved_errno) saved_errno = errno;
     if (fd >= 0 && close(fd) != 0 && ok) {
@@ -363,12 +421,11 @@ static bool mkstemp_char(char c)
 }
 
 /* `name` is `<base>.scribodo-` followed by exactly six mkstemp characters. */
-static bool is_stray_of(const char *name, const char *base)
+static bool matches_temp(const char *name, const char *pattern)
 {
-    size_t blen = strlen(base);
-    const char *suffix = ".scribodo-";
-    if (strncmp(name, base, blen) != 0 || strncmp(name + blen, suffix, strlen(suffix)) != 0) return false;
-    const char *x = name + blen + strlen(suffix);
+    size_t len = strlen(pattern);
+    if (strlen(name) != len || strncmp(name, pattern, len - 6)) return false;
+    const char *x = name + len - 6;
     for (int i = 0; i < 6; i++)
         if (!mkstemp_char(x[i])) return false;
     return x[6] == '\0';
@@ -435,6 +492,9 @@ int doc_recover_strays(const char *path, char *first, size_t firstlen, bool *dif
     if (!dot || dot == base) dot = base + strlen(base);
 
     int recovered = 0;
+    char pattern[PATH_MAX + 32], legacy[PATH_MAX + 32];
+    temp_template(base, pattern, sizeof(pattern));
+    snprintf(legacy, sizeof(legacy), "%s.scribodo-XXXXXX", base);
     DIR *dp = opendir(d);
     if (!dp) {
         free(dir);
@@ -443,7 +503,7 @@ int doc_recover_strays(const char *path, char *first, size_t firstlen, bool *dif
     }
     struct dirent *ent;
     while ((ent = readdir(dp)) != NULL) {
-        if (!is_stray_of(ent->d_name, base)) continue;
+        if (!matches_temp(ent->d_name, pattern) && !matches_temp(ent->d_name, legacy)) continue;
         char from[PATH_MAX + 300];
         snprintf(from, sizeof(from), "%s/%s", d, ent->d_name);
         struct stat st;
@@ -462,6 +522,9 @@ int doc_recover_strays(const char *path, char *first, size_t firstlen, bool *dif
         for (int k = 1; k < 1000 && !moved; k++) {
             if (k == 1) snprintf(name, sizeof(name), "%.*s (Scribodo recovered %s)%s", (int)(dot - base), base, stamp, dot);
             else snprintf(name, sizeof(name), "%.*s (Scribodo recovered %s, %d)%s", (int)(dot - base), base, stamp, k, dot);
+            if (strlen(name) > NAME_MAX)
+                snprintf(name, sizeof(name), "Manuscript (Scribodo recovered %s, %d)%s", stamp, k,
+                         strlen(dot) <= 16 && *dot ? dot : ".txt");
             snprintf(to, sizeof(to), "%s/%s", d, name);
             moved = move_without_overwrite(from, to);
             if (!moved && errno != EEXIST) break;
@@ -487,7 +550,9 @@ bool doc_write_draft(const char *path, const char *text, size_t len, const char 
     char *target = resolve_target(path);
     if (!target) return false;
     char tmp[PATH_MAX + 32];
-    if (snprintf(tmp, sizeof(tmp), "%s.scribodo-XXXXXX", target) >= (int)sizeof(tmp) || strlen(tmp) >= outlen) {
+    int needed = temp_template(target, tmp, sizeof(tmp));
+    if (needed < 0 || (size_t)needed >= sizeof(tmp) || (size_t)needed >= outlen) {
+        errno = ENAMETOOLONG;
         free(target);
         return false;
     }
